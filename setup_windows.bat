@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ========================================
-echo Crypto AI Trading Agent - Windows Setup
+echo Prime Edge Crypto - Windows Setup
 echo ========================================
 
 py -3.13 --version >nul 2>&1
@@ -28,7 +28,7 @@ if errorlevel 1 goto failed
 
 if not exist ".env" (
   copy .env.example .env >nul
-  echo Created .env. Add your Grok and OpenAI API keys to that file.
+  echo Created .env. Add your XAI_API_KEY to that file.
 )
 
 where node >nul 2>&1

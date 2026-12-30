@@ -13,11 +13,9 @@ class HealthResponse(BaseModel):
 class AnalysisRequest(BaseModel):
     symbols: list[str] = Field(default_factory=lambda: ["BTC/USDT", "ETH/USDT", "SOL/USDT"], min_length=1, max_length=8)
     timeframe: Timeframe = "15m"
-    candle_limit: int = Field(default=500, ge=150, le=1000)
+    candle_limit: int = Field(default=500, ge=220, le=1000)
     news_lookback_hours: int = Field(default=24, ge=1, le=168)
     news_max_items: int = Field(default=8, ge=1, le=20)
-    include_grok: bool = True
-    include_openai: bool = True
     account_equity_usdt: float | None = Field(default=None, gt=0, le=100_000_000)
     risk_per_trade_pct: float = Field(default=1.0, gt=0.05, le=5.0)
 
@@ -52,10 +50,16 @@ class AnalysisResult(BaseModel):
     candles: list[dict[str, Any]] = Field(default_factory=list)
     indicators: dict[str, Any] = Field(default_factory=dict)
     technical: dict[str, Any] = Field(default_factory=dict)
+    technical_by_timeframe: dict[str, Any] = Field(default_factory=dict)
     ml: dict[str, Any] = Field(default_factory=dict)
     sentiment: dict[str, Any] = Field(default_factory=dict)
+    news_collection: dict[str, Any] = Field(default_factory=dict)
+    orderflow: dict[str, Any] = Field(default_factory=dict)
+    predictions: dict[str, Any] = Field(default_factory=dict)
     ai_decision: dict[str, Any] = Field(default_factory=dict)
+    risk_validation: dict[str, Any] = Field(default_factory=dict)
     risk_sizing: dict[str, Any] = Field(default_factory=dict)
+    grok_usage: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
     disclaimer: str = "Research output only. No trades are placed. Model outputs can be wrong."
 

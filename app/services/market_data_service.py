@@ -3,6 +3,8 @@ import asyncio
 import time
 from typing import Any, Callable
 
+import pandas as pd
+
 from app.services.binance_service import fetch_ohlcv, fetch_ticker
 
 _CACHE: dict[tuple[Any, ...], tuple[float, Any]] = {}
@@ -56,3 +58,17 @@ def serialize_candles(frame, max_items: int = 180) -> list[dict]:
             "volume": round(float(row.volume), 6),
         })
     return result
+
+
+def completed_candles(frame, timeframe: str, now_utc=None):
+    durations = {
+        "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30,
+        "1h": 60, "2h": 120, "4h": 240, "6h": 360,
+        "12h": 720, "1d": 1440,
+    }
+    if timeframe not in durations:
+        raise ValueError(f"Unsupported candle timeframe: {timeframe}")
+    now = pd.Timestamp(now_utc or pd.Timestamp.now(tz="UTC"))
+    timestamps = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
+    cutoff = now - pd.Timedelta(minutes=int(durations[timeframe]))
+    return frame.loc[timestamps <= cutoff].reset_index(drop=True)

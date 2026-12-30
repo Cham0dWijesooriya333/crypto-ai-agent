@@ -30,9 +30,21 @@ def validate_and_calculate(decision: dict[str, Any], price: float, equity: float
     if action == "WAIT":
         decision.update({"action": "WAIT", "entry_zone_low": None, "entry_zone_high": None,
                          "stop_loss": None, "take_profits": [], "risk_reward": None})
+        decision["take_profit_levels"] = []
+        decision["risk_reward_ratio"] = None
+        validation = decision.get("risk_validation")
+        if not isinstance(validation, dict) or not validation.get("status"):
+            decision["risk_validation"] = {
+                "status": "not_required", "valid": True,
+                "message": "WAIT decision has no proposed trade levels to validate.",
+            }
         return decision, {}
 
     try:
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError("Current market price is missing or invalid.")
+        if atr is None or not math.isfinite(float(atr)) or float(atr) <= 0:
+            raise ValueError("A valid ATR value is required to validate a trade setup.")
         low = float(decision["entry_zone_low"])
         high = float(decision["entry_zone_high"])
         stop = float(decision["stop_loss"])
@@ -59,20 +71,27 @@ def validate_and_calculate(decision: dict[str, Any], price: float, equity: float
             raise ValueError("LONG take-profit levels must be ordered from nearest to farthest.")
         if action == "SHORT" and any(target_prices[i] <= target_prices[i + 1] for i in range(len(target_prices) - 1)):
             raise ValueError("SHORT take-profit levels must be ordered from nearest to farthest.")
-        if atr and atr > 0:
-            if abs(mid - price) > 2.5 * atr:
-                raise ValueError("Entry zone is too far from the latest market price relative to ATR.")
-            if risk > 5 * atr:
-                raise ValueError("Stop-loss distance is too wide relative to ATR.")
-            if any(abs(target - price) > 10 * atr for target in target_prices):
-                raise ValueError("A take-profit level is too far from the latest market price relative to ATR.")
+        atr_value = float(atr)
+        if abs(mid - price) > 2.5 * atr_value:
+            raise ValueError("Entry zone is too far from the latest market price relative to ATR.")
+        if risk > 5 * atr_value:
+            raise ValueError("Stop-loss distance is too wide relative to ATR.")
+        if any(abs(target - price) > 10 * atr_value for target in target_prices):
+            raise ValueError("A take-profit level is too far from the latest market price relative to ATR.")
         if rr < min_rr:
             raise ValueError(f"First target risk/reward ({rr:.2f}) is below configured minimum ({min_rr:.2f}).")
     except (KeyError, TypeError, ValueError, IndexError) as exc:
         return _force_wait(decision, f"Trade setup rejected by risk validation: {exc}"), {}
 
     decision["risk_reward"] = round(rr, 2)
+    decision["risk_reward_ratio"] = round(rr, 2)
     decision["entry_midpoint"] = round(mid, 10)
+    decision["risk_validation"] = {
+        "status": "validated", "valid": True,
+        "message": f"{action} entry, stop, targets, distance and minimum risk/reward checks passed.",
+        "minimum_risk_reward": min_rr,
+        "validated_risk_reward": round(rr, 2),
+    }
     sizing = {}
     if equity is not None and equity > 0:
         risk_amount = equity * (risk_pct / 100)
@@ -100,7 +119,11 @@ def _force_wait(decision: dict[str, Any], reason: str) -> dict[str, Any]:
     decision.update({
         "action": "WAIT", "entry_zone_low": None, "entry_zone_high": None,
         "stop_loss": None, "take_profits": [], "risk_reward": None,
+        "take_profit_levels": [], "risk_reward_ratio": None,
         "summary": (str(decision.get("summary") or "") + " " + reason).strip(),
         "risk_flags": (reasons + [reason])[:12],
+        "reasoning": (str(decision.get("reasoning") or decision.get("summary") or "") + " " + reason).strip(),
+        "warnings": (decision.get("warnings") if isinstance(decision.get("warnings"), list) else []) + [reason],
+        "risk_validation": {"status": "rejected", "valid": False, "message": reason},
     })
     return decision

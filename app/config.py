@@ -15,16 +15,31 @@ class Settings(BaseSettings):
 
     xai_api_key: str = ""
     xai_model: str = "grok-4.7"
-    xai_base_url: str = "https://api.grok.com/v1"
     xai_enable_web_search: bool = True
     xai_enable_x_search: bool = True
     xai_max_tool_turns: int = 4
+    xai_max_retries: int = 2
     news_lookback_hours: int = 24
     news_max_items: int = 8
-
-    openai_api_key: str = ""
-    openai_model: str = "gpt-6.3-astra"
-    openai_base_url: str = "https://api.openai.com/v1"
+    cryptopanic_api_key: str = ""
+    cryptopanic_enabled: bool = True
+    coinmarketcal_api_key: str = ""
+    coinmarketcal_enabled: bool = True
+    coinglass_api_key: str = ""
+    coinglass_enabled: bool = False
+    binance_market_data_enabled: bool = True
+    news_collection_interval_seconds: int = 300
+    orderflow_collection_interval_seconds: int = 30
+    news_model_name: str = "ProsusAI/finbert"
+    prediction_min_train_samples: int = 200
+    prediction_fee_bps: float = 10.0
+    prediction_slippage_bps: float = 5.0
+    ensemble_minimum_coverage: float = 0.5
+    ensemble_weight_news: float = 0.2
+    ensemble_weight_announcement: float = 0.2
+    ensemble_weight_event: float = 0.2
+    ensemble_weight_orderflow: float = 0.2
+    ensemble_weight_technical: float = 0.2
 
     min_risk_reward: float = 1.5
     history_limit: int = 200
