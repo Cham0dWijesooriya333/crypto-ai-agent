@@ -7,11 +7,9 @@ from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-FEATURES = [
-    "rsi_14", "return_1", "return_3", "volume_change", "macd_histogram",
-    "ema_9", "ema_20", "ema_21", "ema_50", "ema_200", "atr_pct",
-    "adx_14", "momentum_10_pct", "volatility_20_pct", "volume_ratio_20",
-]
+from app.services.indicators import TECHNICAL_MODEL_FEATURES
+
+FEATURES = list(TECHNICAL_MODEL_FEATURES)
 
 
 def train_and_predict(data: pd.DataFrame) -> dict[str, Any]:

@@ -1,9 +1,14 @@
 from __future__ import annotations
 import pandas as pd
 
+from app.config import settings
+
 
 def _exchange():
+    if not settings.binance_market_data_enabled:
+        raise RuntimeError("Binance public market data is disabled by BINANCE_MARKET_DATA_ENABLED.")
     import ccxt
+
     # Public Binance USD-M Futures endpoints only. No API key or order permissions.
     exchange = ccxt.binanceusdm({
         "enableRateLimit": True,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
@@ -13,25 +13,62 @@ from app.services.history_service import (
     save_prediction_outcome,
 )
 
-# Outcomes are aligned to completed 15m candles; 5m predictions need a separate 5m price series.
-HORIZON_MINUTES = {"15m": 15, "1h": 60, "4h": 240, "24h": 1440}
+HORIZON_MINUTES = {
+    "5m": 5, "15m": 15, "30m": 30, "1h": 60,
+    "4h": 240, "1d": 1440, "24h": 1440,
+}
+CANDLE_MINUTES = {
+    "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30,
+    "1h": 60, "2h": 120, "4h": 240, "6h": 360,
+    "12h": 720, "1d": 1440,
+}
 
 
-def record_matured_outcomes(symbol: str, candles: pd.DataFrame) -> int:
-    if candles.empty or "timestamp" not in candles or "close" not in candles:
+def record_matured_outcomes(
+    symbol: str, candles: pd.DataFrame | Mapping[str, pd.DataFrame],
+) -> int:
+    candle_frames = {"15m": candles} if isinstance(candles, pd.DataFrame) else candles
+    prepared: dict[str, tuple[pd.Series, np.ndarray, np.ndarray]] = {}
+    for timeframe, frame in candle_frames.items():
+        duration = CANDLE_MINUTES.get(timeframe)
+        if (
+            duration is None or frame is None or frame.empty
+            or "timestamp" not in frame or "close" not in frame
+        ):
+            continue
+        work = frame.sort_values("timestamp").reset_index(drop=True)
+        closes_at = pd.to_datetime(work["timestamp"], utc=True) + pd.Timedelta(minutes=duration)
+        close_ns = closes_at.astype("int64").to_numpy()
+        prices = pd.to_numeric(work["close"], errors="coerce").to_numpy(dtype=float)
+        prepared[timeframe] = (closes_at, close_ns, prices)
+    if not prepared:
         return 0
-    work = candles.sort_values("timestamp").reset_index(drop=True)
-    closes_at = pd.to_datetime(work["timestamp"], utc=True) + pd.Timedelta(minutes=15)
-    close_ns = closes_at.astype("int64").to_numpy()
-    prices = pd.to_numeric(work["close"], errors="coerce").to_numpy(dtype=float)
     now = datetime.now(timezone.utc)
     cost_floor = 2 * (settings.prediction_fee_bps + settings.prediction_slippage_bps) / 10_000
     saved = 0
     for prediction in pending_predictions_for_outcomes(symbol):
         horizon_minutes = HORIZON_MINUTES.get(prediction["horizon"])
         payload = prediction["payload"]
+        if horizon_minutes is None:
+            continue
+        preferred_frame = (
+            str(payload.get("source_timeframe") or prediction["horizon"])
+            if prediction["model_name"] == "technical" else "15m"
+        )
+        source_timeframe = preferred_frame if preferred_frame in prepared else None
+        if source_timeframe is None and horizon_minutes >= 15:
+            source_timeframe = "15m" if "15m" in prepared else None
+        if source_timeframe is None:
+            usable = [
+                (CANDLE_MINUTES[name], name) for name in prepared
+                if CANDLE_MINUTES[name] <= horizon_minutes
+            ]
+            source_timeframe = min(usable)[1] if usable else None
+        if source_timeframe is None:
+            continue
+        closes_at, close_ns, prices = prepared[source_timeframe]
         baseline = payload.get("reference_price")
-        if horizon_minutes is None or not isinstance(baseline, (int, float)) or baseline <= 0:
+        if not isinstance(baseline, (int, float)) or baseline <= 0:
             continue
         predicted_at = pd.to_datetime(prediction["predicted_at_utc"], utc=True, errors="coerce")
         if pd.isna(predicted_at):
@@ -44,7 +81,13 @@ def record_matured_outcomes(symbol: str, candles: pd.DataFrame) -> int:
             continue
         actual_price = float(prices[target_index])
         actual_return = actual_price / float(baseline) - 1
-        actual_class = "down" if actual_return < -cost_floor else "up" if actual_return > cost_floor else "neutral"
+        threshold_pct = payload.get("target_threshold_pct")
+        threshold = (
+            float(threshold_pct) / 100
+            if isinstance(threshold_pct, (int, float)) and np.isfinite(threshold_pct)
+            else cost_floor
+        )
+        actual_class = "down" if actual_return < -threshold else "up" if actual_return > threshold else "neutral"
         probabilities = payload.get("probabilities")
         predicted_class = (
             max(("down", "neutral", "up"), key=lambda name: probabilities.get(name, -1))

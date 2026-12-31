@@ -12,11 +12,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
+from app.services.asset_registry import resolve_asset_symbol
 from app.schemas import (
     AnalysisRequest, AnalysisResult, AnalysisBatchResponse, HealthResponse,
-    HistoryItem, HistoryDetail,
+    HistoryItem, HistoryDetail, MarketImpactResponse,
 )
 from app.services.market_data_service import completed_candles, get_candles, get_ticker, serialize_candles
+from app.services.market_impact_service import get_market_impact
 from app.services.indicators import add_indicators, latest_indicator_values, technical_assessment
 from app.services.ml_service import train_and_predict
 from app.services.sentiment_service import analyze_news_sentiment
@@ -38,9 +40,12 @@ from app.services.prediction.orderflow_prediction import (
     build_orderflow_training_samples, orderflow_features, predict_orderflow,
 )
 from app.services.prediction.outcome_service import performance_summary, record_matured_outcomes
-from app.services.prediction.technical_prediction import predict_technical_horizons
+from app.services.prediction.technical_prediction import HORIZONS, predict_technical_horizons
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.basicConfig(
+    level=settings.log_level,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 logger = logging.getLogger("crypto-ai-agent")
 
 app = FastAPI(
@@ -48,14 +53,14 @@ app = FastAPI(
     version="1.0.0",
     description=(
         "Multi-asset crypto research API using public Binance USD-M Futures market data, "
-        "multi-timeframe technical indicators, an experimental ML baseline, Grok news research, "
-        "and a Grok structured final assessment. "
+        "independent public news sources, local sentiment and price-impact models, and optional Grok assessment. "
+        "The independent news scan does not call Grok or send its collected articles to Grok. "
         "No order execution or authenticated Binance trading endpoints are implemented."
     ),
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:4173", "http://localhost:4173"],
+    allow_origins=settings.allowed_cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -84,13 +89,33 @@ async def config_status():
     return {
         "app": settings.app_name,
         "market_data": "Binance USD-M public endpoints",
-        "grok": {"configured": bool(settings.xai_api_key), "model": settings.xai_model, "endpoint": "https://api.x.ai/v1/responses", "web_search_enabled": settings.xai_enable_web_search, "x_search_enabled": settings.xai_enable_x_search, "max_tool_turns": settings.xai_max_tool_turns},
+        "grok": {
+            "configured": bool(settings.xai_api_key), "model": settings.xai_model,
+            "endpoint": "https://api.x.ai/v1/responses",
+            "web_search_enabled": settings.xai_enable_web_search,
+            "x_search_enabled": settings.xai_enable_x_search,
+            "max_tool_turns": settings.xai_max_tool_turns,
+            "access_note": "xAI API key required; API usage is billed separately from a ChatGPT subscription.",
+        },
+        "sentiment": {
+            "default": "Free local VADER lexicon",
+            "finbert_enabled": settings.finbert_enabled,
+            "finbert_access_note": "Optional open-source model; requires requirements-ml.txt and a model download.",
+        },
         "news_sources": {
             "cryptopanic": {"enabled": settings.cryptopanic_enabled, "configured": bool(settings.cryptopanic_api_key)},
             "coinmarketcal": {"enabled": settings.coinmarketcal_enabled, "configured": bool(settings.coinmarketcal_api_key)},
-            "binance_announcements": {"enabled": True, "configured": True},
-            "gdelt": {"enabled": True, "configured": True},
-            "rss": {"enabled": True, "configured": True},
+            "binance_announcements": {"enabled": True, "access": "free public page adapter"},
+            "gdelt": {"enabled": True, "access": "free public search API"},
+            "rss": {
+                "enabled": True,
+                "access": "free public feeds",
+                "sources": ["CoinDesk", "Cointelegraph", "Decrypt", "The Block", "CryptoSlate"],
+            },
+            "sec": {"enabled": True, "access": "free official RSS"},
+            "federal_reserve": {"enabled": True, "access": "free official RSS"},
+            "alternative_me": {"enabled": True, "access": "free broad-market index"},
+            "defillama": {"enabled": True, "access": "free public network TVL endpoint"},
         },
         "orderflow": {
             "binance_public": settings.binance_market_data_enabled,
@@ -101,6 +126,25 @@ async def config_status():
         "default_symbols": settings.default_symbol_list,
         "default_timeframe": settings.default_timeframe,
         "news_lookback_hours": settings.news_lookback_hours,
+        "provider_access": {
+            "free": [
+                "Binance public market data",
+                "RSS feeds (CoinDesk, Cointelegraph, Decrypt, The Block, CryptoSlate)",
+                "GDELT public news search",
+                "SEC and Federal Reserve public RSS",
+                "Alternative.me Fear & Greed index",
+                "DefiLlama public network TVL",
+                "Local VADER text sentiment",
+            ],
+            "optional_api_keys": [
+                "CryptoPanic and CoinMarketCal are disabled by default; enabling them requires provider keys, and plans/pricing vary.",
+                "CoinGlass is disabled by default and requires provider key/plan access.",
+            ],
+            "paid_required": [
+                "Grok final AI research/decision requires xAI API access and may incur API usage charges.",
+            ],
+        },
+        "asset_alias_registry": "Built-in names and aliases; extend with ASSET_ALIASES_JSON in .env.",
     }
 
 
@@ -139,7 +183,8 @@ async def _analyze_one(
     analyzed_at = datetime.now(timezone.utc).isoformat()
     try:
         ticker_task = get_ticker(symbol)
-        timeframes = list(dict.fromkeys([timeframe, "15m", "1h", "4h"]))
+        analysis_timeframes = list(dict.fromkeys([timeframe, "15m", "1h", "4h"]))
+        timeframes = list(dict.fromkeys([*analysis_timeframes, *HORIZONS]))
         candles_tasks = [get_candles(symbol, frame, candle_limit) for frame in timeframes]
         market_results = await asyncio.gather(ticker_task, *candles_tasks, return_exceptions=True)
         ticker = market_results[0]
@@ -169,7 +214,7 @@ async def _analyze_one(
         indicators = latest_indicator_values(enriched)
         ml_task = asyncio.to_thread(train_and_predict, enriched)
         technical_predictions_task = asyncio.to_thread(
-            predict_technical_horizons, enriched_by_timeframe.get("15m", enriched)
+            predict_technical_horizons, enriched_by_timeframe
         )
         grok_task = analyze_news_sentiment(
             symbol, timeframe, indicators, news_lookback_hours, news_max_items
@@ -265,7 +310,7 @@ async def _analyze_one(
         }
         try:
             await asyncio.to_thread(save_prediction_payloads, symbol, "15m", analyzed_at, price, prediction_center)
-            await asyncio.to_thread(record_matured_outcomes, symbol, enriched_by_timeframe.get("15m", enriched))
+            await asyncio.to_thread(record_matured_outcomes, symbol, enriched_by_timeframe)
         except Exception as persistence_error:
             logger.exception("Could not persist predictions for %s", symbol)
             prediction_center["persistence_warning"] = (
@@ -292,7 +337,6 @@ async def _analyze_one(
             analyzed_at=analyzed_at,
             technical_by_timeframe=technical_by_timeframe,
             ohlcv_context=ohlcv_context,
-            multi_source_news=news_collection,
             orderflow=orderflow,
             prediction_models=prediction_models,
             prediction_ensemble=ensemble,
@@ -392,9 +436,72 @@ async def analyze_single(
 @app.get("/api/v1/market/ticker")
 async def market_ticker(symbol: str = Query(default="BTC/USDT", min_length=3, max_length=30)):
     try:
-        return await get_ticker(symbol.upper())
+        return await get_ticker(resolve_asset_symbol(symbol))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ticker request failed: {type(exc).__name__}: {exc}") from exc
+
+
+@app.get("/api/v1/news/scan")
+async def news_scan(
+    asset: str = Query(min_length=2, max_length=64),
+    lookback_hours: int = Query(default=72, ge=1, le=168),
+    limit: int = Query(default=40, ge=1, le=40),
+):
+    try:
+        symbol = resolve_asset_symbol(asset)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    collection = await collect_news(symbol, lookback_hours, limit)
+    try:
+        await asyncio.to_thread(save_news_collection, collection)
+    except Exception as exc:
+        logger.exception("Could not persist independent news scan for %s", symbol)
+        collection["persistence_error"] = f"News history could not be saved ({type(exc).__name__})."
+    try:
+        candles = await get_candles(symbol, "15m", settings.default_candle_limit)
+        candles = completed_candles(candles, "15m")
+        if len(candles) < 220:
+            raise ValueError(f"Only {len(candles)} completed candles are available; 220 are required.")
+        enriched = await asyncio.to_thread(add_indicators, candles)
+        indicators = latest_indicator_values(enriched)
+        collection["technical_ml"] = await asyncio.to_thread(train_and_predict, enriched)
+        collection["technical_horizons"] = await asyncio.to_thread(
+            predict_technical_horizons, enriched,
+        )
+        samples = await asyncio.to_thread(
+            build_news_training_samples, collection.get("articles", []), enriched, symbol,
+        )
+        if samples:
+            await asyncio.to_thread(save_prediction_samples, samples)
+        collection["news_ml"] = await asyncio.to_thread(
+            predict_news_impact, symbol, collection.get("articles", []), indicators,
+        )
+        collection["impact_prediction"] = collection["news_ml"]
+        collection["training_samples_added"] = len(samples)
+    except Exception as exc:
+        logger.exception("Independent ML scan failed for %s", symbol)
+        collection["ml_error"] = f"Local ML analysis unavailable ({type(exc).__name__})."
+    return collection
+
+
+@app.get("/api/v1/market-impact/{asset}", response_model=MarketImpactResponse)
+async def market_impact(
+    asset: str,
+    lookback_hours: int = Query(default=72, ge=1, le=168),
+    limit: int = Query(default=40, ge=1, le=40),
+):
+    try:
+        symbol = resolve_asset_symbol(asset)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        return await get_market_impact(symbol, lookback_hours, limit)
+    except Exception as exc:
+        logger.exception("Market-impact analysis failed for %s", symbol)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Market-impact analysis failed ({type(exc).__name__}).",
+        ) from exc
 
 
 @app.get("/api/v1/history", response_model=list[HistoryItem])

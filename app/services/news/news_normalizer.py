@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html import unescape
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -22,13 +23,21 @@ class NewsArticle(BaseModel):
     published_at_utc: str | None = None
     retrieved_at_utc: str
     currencies: list[str] = Field(default_factory=list)
+    related_symbols: list[str] = Field(default_factory=list)
     event_at_utc: str | None = None
     event_date_display: str | None = None
     event_date_estimated: bool | None = None
-    sentiment: str = "unavailable"
+    sentiment: str = "unknown"
+    sentiment_method: str = "unavailable"
+    sentiment_score: float | None = None
+    sentiment_distribution: dict[str, float] = Field(default_factory=dict)
     sentiment_probabilities: dict[str, float] = Field(default_factory=dict)
     event_category: str = "other"
     asset_relevance: float | None = None
+    relevance_score: float | None = None
+    relevance_scope: str = "asset_specific"
+    freshness: str = "unknown"
+    impact: str = "unknown"
     novelty: str = "unscored"
     urgency: str = "unscored"
     source_quality: str = "unrated"
@@ -53,7 +62,10 @@ def parse_timestamp(value: Any) -> str | None:
             try:
                 parsed = datetime.fromisoformat(candidate.replace("Z", "+00:00"))
             except ValueError:
-                return None
+                try:
+                    parsed = parsedate_to_datetime(candidate)
+                except (TypeError, ValueError, OverflowError):
+                    return None
     if parsed is None:
         return None
     if parsed.tzinfo is None:

@@ -3,7 +3,8 @@ from __future__ import annotations
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
-from app.services.news.base_collector import CollectorResult, fetch_text
+from app.config import settings
+from app.services.news.base_collector import CollectorResult, failed_collector, fetch_text
 from app.services.news.news_normalizer import normalize_article
 
 ANNOUNCEMENTS_URL = "https://www.binance.com/en/support/announcement"
@@ -40,7 +41,10 @@ class _AnnouncementLinkParser(HTMLParser):
 
 async def collect_binance_announcements() -> CollectorResult:
     try:
-        html = await fetch_text(ANNOUNCEMENTS_URL, headers={"User-Agent": "PrimeEdgeCrypto/1.0"})
+        html = await fetch_text(
+            ANNOUNCEMENTS_URL, headers={"User-Agent": "PrimeEdgeCrypto/1.0"},
+            timeout=settings.news_provider_timeout_seconds,
+        )
         parser = _AnnouncementLinkParser()
         parser.feed(html)
         rows = []
@@ -53,12 +57,11 @@ async def collect_binance_announcements() -> CollectorResult:
                 rows.append(item.model_dump())
         return CollectorResult(
             "binance_announcements",
-            "ok" if rows else "no_items",
+            "ok" if rows else "invalid_response",
             rows,
             None if rows else "The public announcement page did not expose parseable article links.",
+            http_status=200,
+            articles_found=len(parser.links),
         )
     except Exception as exc:
-        return CollectorResult(
-            "binance_announcements", "error",
-            message=f"Binance announcement page could not be read ({type(exc).__name__}).",
-        )
+        return failed_collector("binance_announcements", exc, "Binance public announcement page could not be read")

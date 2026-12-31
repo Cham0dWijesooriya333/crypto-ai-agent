@@ -2,63 +2,114 @@ from __future__ import annotations
 
 import asyncio
 import time
-import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from typing import Any
 
+import feedparser
+
 from app.config import settings
-from app.services.news.base_collector import CollectorResult, fetch_text
+from app.services.news.base_collector import CollectorResult, failed_collector, fetch_text
 from app.services.news.news_normalizer import normalize_article
 
 RSS_FEEDS = (
     ("coindesk", "CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("cointelegraph", "Cointelegraph", "https://cointelegraph.com/rss"),
+    ("decrypt", "Decrypt", "https://decrypt.co/feed"),
     ("theblock", "The Block", "https://www.theblock.co/rss.xml"),
+    ("cryptoslate", "CryptoSlate", "https://cryptoslate.com/feed/"),
 )
 _RSS_CACHE: tuple[float, list[CollectorResult]] | None = None
 _RSS_LOCK = asyncio.Lock()
 _RSS_IN_FLIGHT: asyncio.Task | None = None
 
 
-def _local_name(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1].lower()
-
-
-def _child_text(element: ET.Element, *names: str) -> str:
-    wanted = {name.lower() for name in names}
-    for child in element.iter():
-        if _local_name(child.tag) in wanted and child.text:
-            return child.text.strip()
+def _entry_value(entry: Any, *keys: str) -> str:
+    for key in keys:
+        value = entry.get(key) if hasattr(entry, "get") else None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     return ""
 
 
-async def collect_rss(source_id: str, source: str, url: str) -> CollectorResult:
-    try:
-        xml = await fetch_text(url)
-        root = ET.fromstring(xml)
-        articles: list[dict[str, Any]] = []
-        for element in root.iter():
-            if _local_name(element.tag) not in {"item", "entry"}:
+def _entry_url(entry: Any) -> str:
+    link = _entry_value(entry, "link")
+    if link:
+        return link
+    links = entry.get("links", []) if hasattr(entry, "get") else []
+    for item in links:
+        if isinstance(item, dict) and item.get("href"):
+            return str(item["href"])
+    return ""
+
+
+def _entry_published_at(entry: Any) -> str | None:
+    for key in ("published_parsed", "updated_parsed", "created_parsed"):
+        parsed = entry.get(key) if hasattr(entry, "get") else None
+        if parsed:
+            try:
+                return datetime(*parsed[:6], tzinfo=timezone.utc).isoformat()
+            except (TypeError, ValueError, OverflowError):
                 continue
-            link = _child_text(element, "link")
-            if not link:
-                for child in element:
-                    if _local_name(child.tag) == "link":
-                        link = child.attrib.get("href", "")
-                        break
-            articles.append({
-                "title": _child_text(element, "title"),
-                "description": _child_text(element, "description", "summary", "content"),
-                "url": link,
-                "published_at": _child_text(element, "pubdate", "published", "updated", "date"),
-            })
-        return CollectorResult(source_id, "ok", [
-            item.model_dump() for raw in articles
-            if (item := normalize_article(raw, source_id=source_id, source=source))
-        ])
-    except (OSError, ValueError, ET.ParseError):
-        return CollectorResult(source_id, "error", message="RSS feed could not be parsed.")
+    return _entry_value(entry, "published", "updated", "created") or None
+
+
+def _entry_description(entry: Any) -> str:
+    description = _entry_value(entry, "summary", "description")
+    if description:
+        return description
+    content = entry.get("content", []) if hasattr(entry, "get") else []
+    for item in content:
+        if isinstance(item, dict) and isinstance(item.get("value"), str):
+            return item["value"]
+    return ""
+
+
+async def collect_rss(
+    source_id: str,
+    source: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> CollectorResult:
+    try:
+        body = await fetch_text(
+            url, headers=headers, timeout=settings.news_provider_timeout_seconds,
+        )
+        parsed = await asyncio.to_thread(feedparser.parse, body)
+        entries = parsed.entries or []
+        if parsed.bozo and not entries:
+            raise ValueError("Feed response was not valid RSS or Atom.")
+
+        articles = []
+        for entry in entries[:settings.news_source_max_articles_per_provider]:
+            raw = {
+                "title": _entry_value(entry, "title"),
+                "description": _entry_description(entry),
+                "url": _entry_url(entry),
+                "published_at": _entry_published_at(entry),
+            }
+            article = normalize_article(raw, source_id=source_id, source=source)
+            if article:
+                articles.append(article.model_dump())
+
+        if entries and not articles:
+            return CollectorResult(
+                source_id,
+                "invalid_response",
+                message="Feed entries were returned but none had a usable title and article URL.",
+                http_status=200,
+                articles_found=len(entries),
+            )
+        return CollectorResult(
+            source_id,
+            "ok" if articles else "no_items",
+            articles,
+            message="Feed parsed with recoverable warnings." if parsed.bozo else None,
+            http_status=200,
+            articles_found=len(entries),
+        )
     except Exception as exc:
-        return CollectorResult(source_id, "error", message=f"RSS fetch failed ({type(exc).__name__}).")
+        return failed_collector(source_id, exc, "RSS feed could not be fetched or parsed")
 
 
 async def collect_all_rss() -> list[CollectorResult]:

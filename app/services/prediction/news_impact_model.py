@@ -36,8 +36,8 @@ def build_news_training_samples(
     for article in articles:
         if article.get("source_id") in {"binance_announcements", "coinmarketcal"}:
             continue
-        probabilities = article.get("sentiment_probabilities")
-        if not isinstance(probabilities, dict) or not probabilities:
+        sentiment = article.get("sentiment_probabilities") or article.get("sentiment_distribution")
+        if not isinstance(sentiment, dict) or not sentiment:
             continue
         published = pd.to_datetime(article.get("published_at_utc"), utc=True, errors="coerce")
         if pd.isna(published):
@@ -78,21 +78,33 @@ def build_news_training_samples(
 
 
 def latest_news_features(articles: list[dict[str, Any]], indicators: dict[str, Any]) -> dict[str, float] | None:
-    relevant = [article for article in articles if article.get("sentiment_probabilities")]
-    if not relevant:
-        return None
-    article = relevant[0]
-    return _news_features(article, indicators)
+    return next(
+        (features for features in news_features_by_article(articles, indicators) if features),
+        None,
+    )
+
+
+def news_features_by_article(
+    articles: list[dict[str, Any]], indicators: dict[str, Any],
+) -> list[dict[str, float] | None]:
+    return [
+        _news_features(article, indicators)
+        if article.get("sentiment_probabilities") or article.get("sentiment_distribution")
+        else None
+        for article in articles
+    ]
 
 
 def _news_features(article: dict[str, Any], indicators: Any) -> dict[str, float] | None:
-    probabilities = article.get("sentiment_probabilities")
-    if not isinstance(probabilities, dict):
+    sentiment = article.get("sentiment_probabilities") or article.get("sentiment_distribution")
+    if not isinstance(sentiment, dict):
         return None
     features = {
-        "sentiment_positive": _number(probabilities.get("positive")) or 0.0,
-        "sentiment_negative": _number(probabilities.get("negative")) or 0.0,
-        "sentiment_neutral": _number(probabilities.get("neutral")) or 0.0,
+        "sentiment_positive": _number(sentiment.get("positive")) or 0.0,
+        "sentiment_negative": _number(sentiment.get("negative")) or 0.0,
+        "sentiment_neutral": _number(sentiment.get("neutral")) or 0.0,
+        "sentiment_finbert": float(article.get("sentiment_method") == settings.news_model_name),
+        "sentiment_vader": float(article.get("sentiment_method") == "VADER lexicon"),
         "asset_relevance": _number(article.get("asset_relevance")) or 0.0,
         "source_quality": SOURCE_QUALITY_SCORE.get(str(article.get("source_quality")), 0.0),
         "news_novelty": 1.0 if article.get("novelty") == "new_in_current_collection" else 0.0,

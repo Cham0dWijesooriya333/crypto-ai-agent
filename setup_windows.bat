@@ -28,7 +28,7 @@ if errorlevel 1 goto failed
 
 if not exist ".env" (
   copy .env.example .env >nul
-  echo Created .env. Add your XAI_API_KEY to that file.
+  echo Created .env. Add XAI_API_KEY only if you have xAI API access.
 )
 
 where node >nul 2>&1

@@ -53,6 +53,16 @@ def initialize_database():
                 last_retrieved_at_utc TEXT,
                 details_json TEXT NOT NULL DEFAULT '{}'
             );
+            CREATE TABLE IF NOT EXISTS news_market_context (
+                context_id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                observed_at_utc TEXT,
+                retrieved_at_utc TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_news_context_symbol_time
+                ON news_market_context(symbol, observed_at_utc DESC);
             CREATE TABLE IF NOT EXISTS news_articles (
                 article_id TEXT PRIMARY KEY,
                 source_id TEXT NOT NULL,
@@ -226,6 +236,8 @@ def save_analysis(payload: dict[str, Any]) -> int:
 def save_news_collection(collection: dict[str, Any]) -> dict[str, int]:
     articles = collection.get("articles", [])
     sources = collection.get("source_status", [])
+    market_context = collection.get("market_context", {})
+    symbol = str(collection.get("symbol") or "")
     inserted = 0
     with _connection() as conn:
         for source in sources:
@@ -238,6 +250,21 @@ def save_news_collection(collection: dict[str, Any]) -> dict[str, int]:
                 (source["source"], source["status"], source.get("retrieved_at_utc"),
                  json.dumps(source, ensure_ascii=False, default=str)),
             )
+        if isinstance(market_context, dict):
+            for source_id, context in market_context.items():
+                 if not isinstance(context, dict):
+                     continue
+                 observed = str(context.get("observed_at_utc") or collection.get("retrieved_at_utc") or
+                                datetime.now(timezone.utc).isoformat())
+                 retrieved = str(collection.get("retrieved_at_utc") or datetime.now(timezone.utc).isoformat())
+                 context_id = f"{symbol}:{source_id}:{observed}"
+                 conn.execute(
+                     """INSERT OR REPLACE INTO news_market_context
+                        (context_id, symbol, source_id, observed_at_utc, retrieved_at_utc, payload_json)
+                        VALUES (?, ?, ?, ?, ?, ?)""",
+                     (context_id, symbol, source_id, context.get("observed_at_utc"), retrieved,
+                      json.dumps(context, ensure_ascii=False, default=str)),
+                 )
         for article in articles:
             source_id = article["source_id"]
             conn.execute(
@@ -288,6 +315,28 @@ def save_news_collection(collection: dict[str, Any]) -> dict[str, int]:
                      json.dumps(article, ensure_ascii=False, default=str)),
                 )
     return {"received": len(articles), "inserted": inserted, "deduplicated": max(0, len(articles) - inserted)}
+
+
+def load_news_source_statuses() -> dict[str, dict[str, Any]]:
+    with _connection() as conn:
+        rows = conn.execute(
+            "SELECT source_id, status, last_retrieved_at_utc, details_json FROM news_sources"
+        ).fetchall()
+    statuses: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            details = json.loads(row["details_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(details, dict):
+            previous = dict(details)
+            if (
+                not previous.get("last_successful_scan")
+                and str(row["status"]).lower() in {"ok", "no_items", "success_with_results", "success_no_matches"}
+            ):
+                previous["last_successful_scan"] = row["last_retrieved_at_utc"]
+            statuses[str(row["source_id"])] = previous
+    return statuses
 
 
 def save_prediction_samples(samples: list[dict[str, Any]]) -> int:
@@ -408,11 +457,12 @@ def save_prediction_payloads(
                  json.dumps({**prediction, "reference_price": reference_price}, ensure_ascii=False, default=str)),
             )
         for horizon, prediction in (technical.get("predictions") or {}).items():
+            source_timeframe = prediction.get("source_timeframe", timeframe)
             conn.execute(
                 """INSERT INTO technical_predictions
                    (prediction_id, symbol, timeframe, horizon, predicted_at_utc, status, payload_json)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (f"{symbol}:{timeframe}:{horizon}:{predicted_at_utc}", symbol, timeframe,
+                (f"{symbol}:{source_timeframe}:{horizon}:{predicted_at_utc}", symbol, source_timeframe,
                  horizon, predicted_at_utc, str(prediction.get("status", "unavailable")),
                  json.dumps({**prediction, "reference_price": reference_price}, ensure_ascii=False, default=str)),
             )

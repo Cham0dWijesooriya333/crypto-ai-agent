@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.config import settings
-from app.services.news.base_collector import CollectorResult, fetch_json
+from app.services.news.base_collector import CollectorResult, failed_collector, fetch_json
 from app.services.news.news_normalizer import normalize_article
 
 API_URL = "https://api.coinmarketcal.com/v2/events"
@@ -33,7 +33,10 @@ async def collect_coinmarketcal(symbol: str, max_pages: int = 3) -> CollectorRes
             params: dict[str, Any] = {"coins": slug, "limit": 100}
             if cursor:
                 params["cursor"] = cursor
-            body = await fetch_json(API_URL, params=params, headers={"x-api-key": settings.coinmarketcal_api_key})
+            body = await fetch_json(
+                API_URL, params=params, headers={"x-api-key": settings.coinmarketcal_api_key},
+                timeout=settings.news_provider_timeout_seconds,
+            )
             if not isinstance(body, dict):
                 raise ValueError("CoinMarketCal returned an unsupported response shape.")
             rows = body.get("data", [])
@@ -70,6 +73,6 @@ async def collect_coinmarketcal(symbol: str, max_pages: int = 3) -> CollectorRes
             item = normalize_article(raw, source_id="coinmarketcal", source="CoinMarketCal")
             if item:
                 normalized.append(item.model_dump())
-        return CollectorResult("coinmarketcal", "ok", normalized)
+        return CollectorResult("coinmarketcal", "ok", normalized, http_status=200)
     except Exception as exc:
-        return CollectorResult("coinmarketcal", "error", message=f"CoinMarketCal request failed ({type(exc).__name__}).")
+        return failed_collector("coinmarketcal", exc, "CoinMarketCal request failed")

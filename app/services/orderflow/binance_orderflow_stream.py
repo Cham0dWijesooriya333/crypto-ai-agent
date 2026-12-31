@@ -66,11 +66,18 @@ async def _trade_stream(symbol: str) -> None:
 
 
 async def _depth_receiver(websocket: Any, queue: asyncio.Queue) -> None:
-    async for message in websocket:
-        payload = json.loads(message)
-        event = payload.get("data", payload)
-        if isinstance(event, dict) and event.get("u") is not None:
-            await queue.put(event)
+    try:
+        async for message in websocket:
+            payload = json.loads(message)
+            event = payload.get("data", payload)
+            if isinstance(event, dict) and event.get("u") is not None:
+                await queue.put(event)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        await queue.put(exc)
+    else:
+        await queue.put(ConnectionError("Binance depth WebSocket closed."))
 
 
 def _apply_book_side(book: dict[str, float], updates: list[list[str]]) -> None:
@@ -118,6 +125,8 @@ async def _depth_stream(symbol: str) -> None:
                 synchronized = False
                 while True:
                     event = await queue.get()
+                    if isinstance(event, Exception):
+                        raise event
                     first_id = int(event.get("U", event.get("u")))
                     final_id = int(event["u"])
                     if final_id <= last_update_id:
@@ -149,8 +158,9 @@ async def _depth_stream(symbol: str) -> None:
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
         finally:
-            if receiver and not receiver.done():
-                receiver.cancel()
+            if receiver:
+                if not receiver.done():
+                    receiver.cancel()
                 await asyncio.gather(receiver, return_exceptions=True)
 
 
