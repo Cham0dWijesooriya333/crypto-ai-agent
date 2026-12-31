@@ -414,7 +414,13 @@ function App() {
   return (
     <div className="simple-app">
       <header className="simple-header">
-        <a className="simple-brand" href="/">Prime Edge Crypto</a>
+        <a className="simple-brand" href="/" aria-label="Prime Edge Crypto home">
+          <span className="simple-brand-mark" aria-hidden="true">P</span>
+          <span className="simple-brand-copy">
+            <strong>Prime Edge Crypto</strong>
+            <small>Independent market research</small>
+          </span>
+        </a>
         <span className={`simple-connection ${health}`}>
           <i />{health === 'online' ? 'Connected' : health === 'offline' ? 'Backend unavailable' : 'Connecting'}
         </span>
@@ -515,7 +521,7 @@ function App() {
           <p className="simple-empty">Enter a coin symbol to start. Example: BTC</p>
         )}
       </main>
-      <footer className="simple-footer">Research estimates only · No trades are placed</footer>
+      <footer className="simple-footer">© 2027 Prime Edge Crypto. All rights reserved.</footer>
     </div>
   )
 }

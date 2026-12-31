@@ -2,7 +2,11 @@
 
 .simple-app { min-height: 100vh; display: flex; flex-direction: column; }
 .simple-header { width: min(100% - 40px, 760px); min-height: 66px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #ffffff12; }
-.simple-brand { color: var(--text); font: 600 14px var(--display); text-decoration: none; }
+.simple-brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; }
+.simple-brand-mark { width: 35px; height: 35px; flex: 0 0 35px; display: grid; place-items: center; border-radius: 12px; background: var(--mint); color: #071712; font: 700 20px var(--display); }
+.simple-brand-copy { display: flex; flex-direction: column; gap: 2px; }
+.simple-brand-copy strong { font: 600 14px var(--display); letter-spacing: -.02em; }
+.simple-brand-copy small { color: var(--muted); font-size: 10px; }
 .simple-connection { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
 .simple-connection i { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
 .simple-connection.online i { background: var(--mint); }
